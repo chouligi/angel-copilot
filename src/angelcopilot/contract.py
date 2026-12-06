@@ -48,7 +48,18 @@ def assessment_response_schema() -> dict[str, object]:
         "evidence_requested": text,
     })
     summary = obj({key: text for key in ("investment_case", "supporting_evidence", "counterarguments", "decision_logic")})
+    diligence = obj({
+        "issue_id": text,
+        "question": text,
+        "evidence_owner": {"type": "string", "enum": ["founder", "syndicate_lead", "counsel", "customer", "unknown"]},
+        "availability": {"type": "string", "enum": ["during_window", "after_window", "unknown"]},
+        "availability_reason": text,
+        "proceed_if": text,
+        "stop_if": text,
+        "reopen_when": text,
+    })
     decision = obj({
+        "diligence": diligence,
         "verdict": {"type": "string", "enum": ["INVEST", "PURSUE", "WAIT", "PASS"]},
         "priority": {"type": "string", "enum": ["high", "medium", "low"]},
         "reason": text,
@@ -393,6 +404,17 @@ def validate_unified(result: dict[str, object]) -> None:
         raise ValueError("INVEST requires a positive suggested_amount")
     if decision.get("priority") not in {"high", "medium", "low"}:
         raise ValueError("decision.priority must be high/medium/low")
+    if "diligence" in decision:
+        diligence = decision["diligence"]
+        fields = {"issue_id", "question", "evidence_owner", "availability", "availability_reason",
+                  "proceed_if", "stop_if", "reopen_when"}
+        if not isinstance(diligence, dict) or set(diligence) != fields or not all(isinstance(diligence[k], str) for k in fields):
+            raise ValueError("decision.diligence must contain exactly the structured diligence text fields")
+        if diligence["evidence_owner"] not in {"founder", "syndicate_lead", "counsel", "customer", "unknown"}:
+            raise ValueError("Invalid decision.diligence.evidence_owner")
+        if diligence["availability"] not in {"during_window", "after_window", "unknown"}:
+            raise ValueError("Invalid decision.diligence.availability")
+        text_field(diligence, "reopen_when")
     allowed_priorities = {
         "INVEST": {"high"}, "PURSUE": {"high", "medium"},
         "WAIT": {"high", "medium", "low"}, "PASS": {"low"},

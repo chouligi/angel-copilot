@@ -237,6 +237,22 @@ def apply_scoring_rules(assessment: AssessmentResult, profile: InvestorProfile) 
         "Worth pursuing; medium-priority follow-up." if pursuit == "PURSUE" and priority == "medium" else
         "Monitor the stated trigger before further diligence." if verdict == "WAIT" else
         "Follow the stated next action at the assigned priority.")
+    if unified and "diligence" in decision:
+        gate_result = evaluate_diligence_gate(decision, issues, score, profile, commitment_ready=verdict == "INVEST")
+        decision["diligence_result"] = gate_result
+        attention = gate_result["action"] == "PURSUE"  # Legacy export only.
+        attention_reason = gate_result["reason"]
+        if verdict != "INVEST":
+            verdict = "PURSUE" if attention else ("PASS" if gate_result["failed_gate"] == "dealbreaker" else "WAIT")
+            pursuit = verdict
+            if attention:
+                brief = decision["diligence"]
+                next_action = f"Ask the {brief['evidence_owner'].replace('_', ' ')}: {brief['question']}"
+            else:
+                next_action = "Reopen when: " + gate_result["reopen_when"]
+            reason = gate_result["reason"]
+            pursuit_reason = reason
+            priority = "medium" if attention else "low"  # Legacy export only.
     if revised:
         decision.update({"proposed_verdict": decision.get("proposed_verdict", decision.get("verdict", verdict)),
                          "proposed_amount": decision.get("proposed_amount", suggested),
@@ -261,6 +277,42 @@ def apply_scoring_rules(assessment: AssessmentResult, profile: InvestorProfile) 
                    commitment_readiness=readiness, readiness_reason=readiness_reason,
                    economic_sensitivity=sensitivity,
                    attention_flag=bool(attention), attention_reason=attention_reason)
+
+
+def evaluate_diligence_gate(
+    decision: dict, issues: list[dict], score: float | None, profile: InvestorProfile, *, commitment_ready: bool = False,
+) -> dict[str, str]:
+    """Derive the diligence action from explicit evidence, without model priority."""
+    facts = decision["diligence"]
+    reopen = facts["reopen_when"].strip()
+    def no(gate: str, reason: str) -> dict[str, str]:
+        return {"action": "NOT PURSUE", "failed_gate": gate, "reason": reason, "reopen_when": reopen}
+
+    fatal = next((str(i.get("title", "Fatal issue")) for i in issues if i.get("status") == "fatal"), None)
+    if fatal:
+        return no("dealbreaker", f"Deal-breaking issue: {fatal}.")
+    if decision.get("fit") == "incompatible" or decision.get("economics") == "unattractive":
+        return no("dealbreaker", "The stated investor constraints or current net economics rule out a cheque.")
+    ticket_minimum = number(decision.get("minimum_ticket", 0), "minimum_ticket")
+    caps = [c for c in (profile.ticket_max, profile.remaining_angel_budget) if c is not None]
+    if caps and (min(caps) <= 0 or ticket_minimum > min(caps) or (profile.ticket_min is not None and profile.ticket_min > min(caps))):
+        return no("dealbreaker", "The subscription minimum or available budget rules out a feasible cheque.")
+    if commitment_ready:
+        return no("already_ready", "The separate commitment checks are already satisfied; no additional diligence is recommended.")
+    if score is None:
+        return no("quality", "No weighted score can be calculated; the 3.5 / 5 floor is not met.")
+    if score < PURSUIT_SCORE_FLOOR:
+        return no("quality", f"The {score:g} / 5 score is below the 3.5 / 5 floor.")
+    if decision.get("fit") != "compatible":
+        return no("fit", "A plausible cheque for this investor has not been established.")
+    issue = next((i for i in issues if i.get("id") == facts["issue_id"] and facts["issue_id"].strip()), None)
+    if not issue or issue.get("status") not in {"blocker", "risk"} or issue.get("resolution_type") not in {"document", "call"} or not str(issue.get("evidence_needed", "")).strip():
+        return no("actionability", "No unresolved decision-changing issue with evidence that can be requested now was identified.")
+    if facts["availability"] != "during_window" or facts["evidence_owner"] == "unknown" or not facts["availability_reason"].strip():
+        return no("actionability", "The evidence owner or a plausible route to an answer within the deal window is not established.")
+    if not all(facts[k].strip() for k in ("question", "proceed_if", "stop_if")) or facts["proceed_if"].strip().casefold() == facts["stop_if"].strip().casefold():
+        return no("actionability", "The question does not have distinct, decision-changing proceed and stop conditions.")
+    return {"action": "PURSUE", "failed_gate": "", "reason": f"Verify now: {issue['title']}.", "reopen_when": ""}
 
 
 def _compute_profile_fit(assessment: AssessmentResult, profile: InvestorProfile) -> float:
@@ -338,6 +390,9 @@ def _normalize_match_text(value: str) -> str:
 
 def assessment_sort_key(assessment: AssessmentResult) -> tuple:
     """Rank by action, follow-up priority, evidence strength, then score."""
+    if assessment.schema_version == 4 and assessment.decision.get("diligence_result"):
+        return (0 if assessment.decision["diligence_result"]["action"] == "PURSUE" else 1,
+                0, 0, -(assessment.weighted_score or 0), assessment.company_name)
     if assessment.schema_version == 4:
         strength = {"high": 3, "medium": 2, "low": 1, "unknown": 0}
         evidence = sum(strength.get(v, 0) for v in assessment.category_confidence.values()) / 7

@@ -167,7 +167,17 @@ def _memo_blocks(a: AssessmentResult) -> list[tuple[str, object]]:
     score_context += " Descriptive score; not a return prediction."
     blocks += [("heading", "Decision Brief"),
                ("score", {"value": score_label, "coverage": f"{a.score_coverage:.0%}", "context": score_context})]
-    if a.schema_version == 4:
+    if a.schema_version == 4 and (gate := a.decision.get("diligence_result")):
+        blocks += [("banner", gate["action"]), ("paragraph", gate["reason"])]
+        if gate["action"] == "PURSUE":
+            facts = a.decision["diligence"]
+            blocks += [("paragraph", f"Evidence route: {facts['evidence_owner'].replace('_', ' ')}. {facts['availability_reason']}"),
+                       ("paragraph", f"Continue if: {facts['proceed_if']}"),
+                       ("paragraph", f"Stop if: {facts['stop_if']}")]
+        elif gate["failed_gate"] != "already_ready":
+            blocks.append(("paragraph", "Reopen when: " + gate["reopen_when"]))
+        blocks.append(("paragraph", f"Separate commitment decision: {_money(a.recommended_investment, a.investment_currency)} now." if a.verdict == "INVEST" else "No cheque recommended."))
+    elif a.schema_version == 4:
         amount_text = f" · {_money(a.recommended_investment, a.investment_currency)} now" if a.verdict == "INVEST" else ""
         blocks += [("banner", f"{a.verdict}{amount_text} · Priority: {_recommendation_priority(a).title() or '—'} · Priority follow-up: {'Yes' if a.attention_flag else 'No'}"),
                    ("paragraph", a.decision_reason)]
@@ -414,9 +424,29 @@ OVERVIEW_WIDTHS = [14, 10, 9, 16, 10, 22, 19]
 OVERVIEW_NOTE = "Ordered by recommendation, then follow-up priority, evidence strength and score. Priority follow-up highlights INVEST and high-priority PURSUE; medium-priority PURSUE still merits diligence."
 
 
+def _uses_binary_diligence(assessments: list[AssessmentResult]) -> bool:
+    return any(a.decision.get("diligence_result") for a in assessments)
+
+
+def _overview_layout(assessments: list[AssessmentResult]) -> tuple[list[str], list[int], str]:
+    if _uses_binary_diligence(assessments):
+        return (["Company", "Weighted score / 5", "Coverage", "Diligence", "Decisive reason", "Next action"],
+                [16, 11, 9, 14, 25, 25],
+                "PURSUE means spend diligence time now, not invest. Deals are ordered by diligence action, then weighted score. Archived decisions are labeled separately.")
+    return OVERVIEW_HEADERS, OVERVIEW_WIDTHS, OVERVIEW_NOTE
+
+
 def _overview(assessments: list[AssessmentResult]) -> list[list[str]]:
     rows = []
+    binary = _uses_binary_diligence(assessments)
     for a in assessments:
+        if binary:
+            gate = a.decision.get("diligence_result")
+            action = gate["action"] if gate else f"Archived: {a.verdict or a.pursuit_recommendation or 'Not assessed'}"
+            reason = gate["reason"] if gate else a.decision_reason or a.pursuit_reason
+            rows.append([a.company_name, f"{_score(a.weighted_score)} / 5" if a.weighted_score is not None else "Not calculated",
+                         f"{a.score_coverage:.0%}", action, reason, a.next_action])
+            continue
         action = a.verdict if a.schema_version == 4 else a.pursuit_recommendation or a.verdict or "Not assessed"
         priority = _recommendation_priority(a).title()
         decisive = a.decision_reason if a.schema_version == 4 else a.pursuit_reason or a.decision_reason
@@ -434,7 +464,11 @@ def _recommendation_priority(a: AssessmentResult) -> str:
 
 
 def _counts(assessments: list[AssessmentResult], separator: str) -> str:
-    if any(a.schema_version == 4 for a in assessments):
+    if _uses_binary_diligence(assessments):
+        actions = [a.decision.get("diligence_result", {}).get("action") for a in assessments]
+        counts = separator.join(f"{actions.count(label)} {label}" for label in ("PURSUE", "NOT PURSUE"))
+        archived = actions.count(None)
+    elif any(a.schema_version == 4 for a in assessments):
         counts = separator.join(f"{sum(a.schema_version == 4 and a.verdict == v for a in assessments)} {v}" for v in ("INVEST", "PURSUE", "WAIT", "PASS"))
         archived = sum(a.schema_version < 4 for a in assessments)
     else:
@@ -445,9 +479,10 @@ def _counts(assessments: list[AssessmentResult], separator: str) -> str:
 
 def _render_markdown(assessments: list[AssessmentResult], run_id: str, logo_markdown_path: str | None) -> str:
     counts = _counts(assessments, ', ')
-    lines = ['# AngelCopilot Investment Decisions', f'Run: {run_id} · {len(assessments)} deals · {counts}', '## Executive Overview', OVERVIEW_NOTE]
+    headers, widths, note = _overview_layout(assessments)
+    lines = ['# AngelCopilot Investment Decisions', f'Run: {run_id} · {len(assessments)} deals · {counts}', '## Executive Overview', note]
     if assessments:
-        lines.append(_block_md(("table", (OVERVIEW_HEADERS, _overview(assessments), OVERVIEW_WIDTHS)), assessments[0]))
+        lines.append(_block_md(("table", (headers, _overview(assessments), widths)), assessments[0]))
     else: lines.append('No assessments completed in this run.')
     lines.append('## Individual Assessments')
     for i, a in enumerate(assessments, 1):
@@ -481,12 +516,13 @@ def _render_html(assessments: list[AssessmentResult], run_id: str) -> str:
     logo = ""
     if logo_path.exists():
         logo = "<img class='logo' alt='AngelCopilot' src='data:image/png;base64," + base64.b64encode(logo_path.read_bytes()).decode() + "'>"
+    headers, widths, note = _overview_layout(assessments)
     parts = ["<!doctype html><html lang='en'><head><meta charset='utf-8'><title>AngelCopilot Investment Decisions</title><style>" + CSS + "</style></head><body>",
-             f"<section class='page'><div class='header'><div><h1>AngelCopilot Investment Decisions</h1><p class='note'>Run: {escape(run_id)} · {len(assessments)} deals</p></div>{logo}</div><h2>Executive Overview</h2><p class='note'>{escape(OVERVIEW_NOTE)}</p>"]
+             f"<section class='page'><div class='header'><div><h1>AngelCopilot Investment Decisions</h1><p class='note'>Run: {escape(run_id)} · {len(assessments)} deals</p></div>{logo}</div><h2>Executive Overview</h2><p class='note'>{escape(note)}</p>"]
     counts = _counts(assessments, ' · ')
     parts.append(f"<p>{counts}</p>")
     if assessments:
-        parts.append(_block_html(("table", (OVERVIEW_HEADERS, _overview(assessments), OVERVIEW_WIDTHS)), assessments[0]))
+        parts.append(_block_html(("table", (headers, _overview(assessments), widths)), assessments[0]))
         parts.append("<nav><h3>Contents</h3>" + ''.join(f"<a href='#memo-{_slug(a.deal_id)}'>{escape(a.company_name)} · Decision memo</a>" for a in assessments) + "<a href='#evidence'>Evidence appendix</a></nav>")
     else:
         parts.append('<p>No assessments completed in this run.</p>')
@@ -505,7 +541,13 @@ def _render_html(assessments: list[AssessmentResult], run_id: str) -> str:
 
 def _write_csv(path: Path, assessments: list[AssessmentResult]) -> None:
     with path.open('w', newline='', encoding='utf-8') as handle:
-        writer = csv.DictWriter(handle, fieldnames=['deal_id', 'company_name', 'schema_version', 'weighted_score', 'score_coverage', 'recommendation', 'priority', 'attention_flag', 'attention_reason', 'recommended_investment', 'investment_currency', 'recommendation_reason', 'next_action'])
+        binary = _uses_binary_diligence(assessments)
+        fields = ['deal_id', 'company_name', 'schema_version', 'weighted_score', 'score_coverage', 'recommendation', 'recommended_investment', 'investment_currency', 'recommendation_reason', 'next_action']
+        if binary:
+            fields += ['failed_gate', 'reopen_when']
+        else:
+            fields[6:6] = ['priority', 'attention_flag', 'attention_reason']
+        writer = csv.DictWriter(handle, fieldnames=fields, extrasaction='ignore')
         writer.writeheader()
         for a in assessments:
             row = {
@@ -518,6 +560,9 @@ def _write_csv(path: Path, assessments: list[AssessmentResult]) -> None:
                 'recommendation_reason': a.decision_reason if a.schema_version == 4 else a.pursuit_reason or a.decision_reason,
                 'next_action': a.next_action,
             }
+            if binary and (gate := a.decision.get("diligence_result")):
+                row.update(recommendation=gate["action"], recommendation_reason=gate["reason"],
+                           failed_gate=gate["failed_gate"], reopen_when=gate["reopen_when"])
             if a.verdict != "INVEST":
                 row["recommended_investment"] = ""
             writer.writerow(row)

@@ -2,7 +2,15 @@
 
 All notable changes to this project are documented in this file.
 
-## v0.2.1 - Unreleased
+## v0.3.0 - 2026-12-06
+
+### Changed
+
+- New dealflow reports show PURSUE or NOT PURSUE, without model-assigned urgency tiers.
+- The CLI applies the 3.5/5 score floor, investor fit and a decision-changing diligence question with obtainable evidence as separate gates.
+- New batch outputs explain the failed gate and reopening condition. CSV reports replace urgency fields with gate and reopening columns. Previously saved assessments keep their historical labels.
+
+## v0.2.1 - 2026-10-31
 
 ### Fixed
 

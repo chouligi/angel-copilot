@@ -1,0 +1,95 @@
+from __future__ import annotations
+
+import csv
+
+import pytest
+
+from angelcopilot.contract import CATEGORIES, assessment_response_schema
+from angelcopilot.models import AssessmentResult, InvestorProfile
+from angelcopilot.reporting import load_assessments_from_json, write_batch_outputs
+from angelcopilot.scoring import apply_scoring_rules, assessment_sort_key
+from tests.assessment_payloads import as_v4
+
+
+def deal(*, score=3.5, verdict="WAIT", priority="medium", availability="during_window", fit="compatible",
+         resolution="document", issue_status="blocker", minimum=0, stop_if="Net collections miss the delivery-cost floor."):
+    payload = as_v4(dict(deal_id="example", company_name="Example", category_scores={k: score for k in CATEGORIES},
+                         category_rationales={k: "Supported synthetic test factor." for k in CATEGORIES}))
+    payload["decision"].update({
+            "verdict": verdict, "priority": priority, "reason": "Synthetic decision.",
+            "fit": fit, "economics": "unknown", "evidence": "incomplete", "minimum_ticket": minimum,
+            "diligence": {
+                "issue_id": "I1", "question": "Can you share the signed collection schedule?",
+                "evidence_owner": "founder", "availability": availability,
+                "availability_reason": "The founder confirmed the schedule exists and can be shared before close.",
+                "proceed_if": "Net collections clear the delivery-cost floor.",
+                "stop_if": stop_if,
+                "reopen_when": "A signed schedule and a feasible subscription become available.",
+            },
+    })
+    payload["diligence_issues"] = [{
+        "id": "I1", "priority": 1, "title": "Confirm collections", "status": issue_status,
+        "resolution_type": resolution, "evidence_needed": "Signed collection schedule.",
+        "evidence_state": "reported", "finding": "Collections are reported but unverified.",
+        "decision_impact": "Unprofitable delivery would stop the case.",
+        "resolution_horizon": "Before close.", "reconsideration_condition": "Obtain the schedule.", "source_ids": [],
+    }]
+    return AssessmentResult(**payload)
+
+
+PROFILE = InvestorProfile(currency="EUR", ticket_min=2000, ticket_typical=2000, ticket_max=5000)
+
+
+def test_luna_priority_or_wait_cannot_veto_an_actionable_case():
+    a = apply_scoring_rules(deal(), PROFILE)
+    b = apply_scoring_rules(deal(verdict="PURSUE", priority="high"), PROFILE)
+    assert a.decision["diligence_result"] == b.decision["diligence_result"]
+    assert a.decision["diligence_result"]["action"] == "PURSUE"
+    assert a.verdict == "PURSUE" and a.recommended_investment == 0
+
+
+@pytest.mark.parametrize(("kwargs", "gate"), [
+    ({"score": 3.49}, "quality"),
+    ({"score": None}, "quality"),
+    ({"score": 4.7, "fit": "unknown"}, "fit"),
+    ({"score": 4.7, "fit": "incompatible"}, "dealbreaker"),
+    ({"score": 4.7, "minimum": 5001}, "dealbreaker"),
+    ({"score": 4.7, "issue_status": "fatal"}, "dealbreaker"),
+    ({"score": 4.7, "availability": "unknown"}, "actionability"),
+    ({"score": 4.7, "availability": "after_window"}, "actionability"),
+    ({"score": 4.7, "resolution": "business_milestone"}, "actionability"),
+    ({"score": 4.7, "stop_if": "Net collections clear the delivery-cost floor."}, "actionability"),
+])
+def test_each_failed_gate_returns_not_pursue_and_reopening_trigger(kwargs, gate):
+    outcome = apply_scoring_rules(deal(**kwargs), PROFILE)
+    result = outcome.decision["diligence_result"]
+    assert result["action"] == "NOT PURSUE" and result["failed_gate"] == gate
+    assert result["reopen_when"]
+    assert outcome.recommended_investment == 0
+
+
+def test_new_report_has_one_diligence_label_no_priority_and_archives_roundtrip(tmp_path):
+    a = apply_scoring_rules(deal(), PROFILE)
+    higher = apply_scoring_rules(deal(score=4.8, availability="unknown"), PROFILE)
+    assert assessment_sort_key(a) < assessment_sort_key(higher)
+    re_export = write_batch_outputs([higher, a], tmp_path, "binary")
+    for p in (re_export.markdown_path, re_export.html_path):
+        text = p.read_text()
+        assert "NOT PURSUE" in text and "1 PURSUE" in text
+        assert "Priority follow-up" not in text and "Recommendation / Priority" not in text
+        assert "Continue if:" in text and "Reopen when:" in text
+    with re_export.csv_path.open(newline="") as f:
+        rows = list(csv.DictReader(f))
+    assert [r["recommendation"] for r in rows] == ["PURSUE", "NOT PURSUE"]
+    assert "priority" not in rows[0] and rows[1]["failed_gate"] == "actionability"
+    assert load_assessments_from_json(re_export.json_path)[1].decision["diligence_result"]["failed_gate"] == "actionability"
+    old = deal()
+    del old.decision["diligence"]
+    archived = write_batch_outputs([old], tmp_path, "legacy")
+    assert "Priority follow-up" in archived.markdown_path.read_text()
+
+
+def test_model_response_requires_structured_diligence_inputs():
+    schema = assessment_response_schema()["properties"]["decision"]
+    assert "diligence" in schema["required"]
+    assert "proceed_if" in schema["properties"]["diligence"]["required"]

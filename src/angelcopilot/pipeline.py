@@ -9,7 +9,7 @@ from datetime import datetime
 import json
 from pathlib import Path
 
-from angelcopilot.assistant import validate_assessment_payload
+from angelcopilot.assistant import ClaudeRunner, CodexRunner, validate_assessment_payload
 from angelcopilot.intake import discover_recent_deals
 from angelcopilot.models import AssessmentResult, DealInput, InvestorProfile
 from angelcopilot.preparation import (
@@ -460,7 +460,9 @@ def build_skill_native_prompt(
         "Read files directly from the deal folder path provided.\n"
         "Write deal_snapshot.company_summary as one plain-language paragraph explaining what the company does: the product, customer, problem, how it works, revenue model and current product status where supported by the documents. Attribute reported claims and cite sources. State material gaps without inventing details; keep investment judgments in assessment_summary.\n"
         "Use schema_version 4 and give exactly one action recommendation in decision.verdict: INVEST, PURSUE, WAIT or PASS. INVEST means a normal cheque now after all commitment checks pass. PURSUE means prioritize diligence now but no cheque yet; it requires a weighted score of at least 3.5/5 and a specific reason to spend diligence time. WAIT means do not prioritize diligence now; name the evidence, milestone or event that would justify reopening. PASS means stop work at these terms or for this investor. Do not use WAIT as a synonym for incomplete diligence when the deal is worth pursuing.\n"
-        "Set decision.priority to high for INVEST, high or medium for PURSUE, any level for WAIT, and low for PASS.\n"
+        "Do not rank deals by urgency or repeat a proposed categorical diligence verdict in the narrative. decision.priority is a compatibility placeholder only: set high for INVEST, medium for PURSUE or WAIT, and low for PASS. The CLI derives the visible PURSUE / NOT PURSUE diligence decision from the facts below.\n"
+        "Populate decision.diligence with ONE non-routine, decision-changing question and the linked issue_id, evidence_owner, availability, availability_reason, proceed_if, stop_if and reopen_when. Use a document or call with existing evidence that can reasonably be requested within the deal window; identify the source for that timing or state why it is unknown. Do not invent a deadline, access, or a future milestone as existing evidence. Use availability during_window only with a specific basis; otherwise use after_window or unknown. The proceed and stop conditions must be concrete, mutually distinct and capable of changing the decision. State the observable reopening condition even if there is no qualifying question. Leave unavailable fields empty (owner and availability use unknown).\n"
+        "Mark decision.fit compatible only if a normal cheque is plausible for this investor if the open question is resolved, incompatible for a known conflict, unknown if there is no basis to tell. Fit does not require full certainty on the underlying operating claims. Do not penalize incomplete evidence if it can be obtained within the window.\n"
         "INVEST requires sufficient stage-appropriate evidence, attractive net economics supported by a return summary or sensitivity, compatible investor constraints, and a justified cheque within the profile's permitted range, subscription minimum and known budget. Apply any configured base-case return hurdle. Fatal issues, unattractive economics or incompatible fit mean PASS. Resolve investment-critical blockers and hard risks before INVEST; if the opportunity merits resolving them, recommend PURSUE. Missing private evidence, a personal cheque range or a probability return model does not automatically lower the score or make a deal WAIT. Distinguish verification work, accepted venture risk and future business milestones; every issue needs resolution_type and resolution_horizon. Ordinary unsigned investor subscription paperwork is not itself a blocker.\n"
         "Score all seven factors provisionally when the available evidence, stage and business model give a reasonable basis. Early deal materials are expected to be incomplete: do not leave a score null solely because diligence metrics are absent, and do not assign an arbitrary low score for missing disclosure. Use the business model and stage-appropriate signals, state assumptions and what could change the rating, and set evidence strength low when support is mostly reported or incomplete. Lower a score only for a substantive risk supported by evidence or the business model. Reserve evidence strength unknown and a null score for the rare case with no responsible basis for any provisional judgment. Evidence strength is separate from company quality.\n"
         "The JSON template's example values are structural placeholders, not assessment defaults. Replace its null score placeholders with provisional numeric judgments wherever the factor can be assessed from the stage, business model or available evidence.\n"
@@ -511,7 +513,8 @@ def _response_schema_template() -> str:
         "category_confidence": {k: "unknown" for k in ("Team", "Market", "Product", "Traction", "Unit Economics", "Defensibility", "Terms")},
         "deal_snapshot": {"company_summary": "...", "product": "...", "customer": "...", "stage": "...", "instrument": "...", "terms": "...", "market_timing": "..."},
         "decision": {"verdict": "WAIT", "priority": "medium", "reason": "...", "assessment_summary": {"investment_case": "...", "supporting_evidence": "...", "counterarguments": "...", "decision_logic": "..."}, "economics": "unknown", "evidence": "incomplete", "fit": "unknown", "suggested_amount": 0,
-                     "sizing_reason": "No allocation until material evidence is resolved", "next_action": "...", "minimum_ticket": 0},
+                     "sizing_reason": "No allocation until material evidence is resolved", "next_action": "...", "minimum_ticket": 0,
+                     "diligence": {"issue_id": "", "question": "", "evidence_owner": "unknown", "availability": "unknown", "availability_reason": "", "proceed_if": "", "stop_if": "", "reopen_when": "..." }},
         "diligence_issues": [{"id": "I1", "priority": 1, "status": "blocker", "evidence_state": "unknown", "title": "...", "finding": "...", "decision_impact": "...", "evidence_needed": "...", "reconsideration_condition": "...", "source_ids": ["D1"], "resolution_type": "document", "resolution_horizon": "During initial diligence"}],
         "questions": [{"question": "...", "priority": 1, "audience": "founder", "optional": False, "issue_id": "I1", "evidence_requested": "..."}],
         "return_assumptions": {"currency": "EUR", "valuation_currency": "EUR", "fx_rate": 1, "entry_valuation": 20000000,
@@ -564,6 +567,8 @@ def _run_with_retry(runner, prompt: str, cwd: Path) -> tuple[dict[str, object] |
             payload = runner.run_assessment(current_prompt, cwd=cwd)
             if payload.get("schema_version") != 4:
                 raise ValueError(f"New assessments must use schema_version 4; received {payload.get('schema_version')}")
+            if isinstance(runner, (CodexRunner, ClaudeRunner)) and not isinstance(payload.get("decision", {}).get("diligence"), dict):
+                raise ValueError("Current assessments must supply structured decision.diligence facts")
             return payload, None
         except Exception as exc:  # noqa: BLE001
             error = str(exc)

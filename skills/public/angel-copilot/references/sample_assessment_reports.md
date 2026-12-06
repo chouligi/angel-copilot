@@ -14,11 +14,11 @@ Northstar Robotics develops industrial inspection robots for food manufacturers.
 
 Score coverage: 100% · Provisional Unit Economics judgment reflects the capital-heavy deployment model; Low evidence strength reflects missing cost and margin validation. Descriptive score; not a return prediction.
 
-**PURSUE · Priority: High · Priority follow-up: Yes**
+**PURSUE**
 
 A focused inspection product, relevant founders and promising paid-pilot signals justify a founder meeting at the stated price. The unanswered production-cost question materially affects the investment case, so prioritize it before expanding diligence.
 
-Priority follow-up: High-priority PURSUE; a coherent customer problem and early use justify focused follow-up.
+Evidence route: Ask the founder for the existing paid-pilot cost schedule before the allocation closes. Continue if repeat deployments can meet the target margin at the contracted price; stop if recurring delivery costs exceed that price.
 
 Commitment readiness: Diligence required. Fully loaded delivered economics and repeat-order evidence need verification.
 
