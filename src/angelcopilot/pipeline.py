@@ -370,12 +370,14 @@ def _assess_prepared_deal(
             return None
 
         try:
+            configured_model = getattr(runner, "model", None)
             scored = _build_scored_assessment(
                 deal_id=deal.deal_id,
                 normalized_payload=normalized_payload,
                 profile=profile,
                 evidence_sources=prepared_workspace.files_used,
                 extraction_warnings=prepared_workspace.warnings,
+                assessment_model=configured_model.strip() if isinstance(configured_model, str) else "",
             )
         except Exception as exc:  # noqa: BLE001
             _emit_progress(progress_callback, "deal_failed", {"deal_id": deal.deal_id,
@@ -409,6 +411,7 @@ def _build_scored_assessment(
     profile: InvestorProfile,
     evidence_sources: list[str],
     extraction_warnings: list[str],
+    assessment_model: str = "",
 ) -> AssessmentResult:
     """Construct normalized `AssessmentResult` and apply scoring rules.
     
@@ -428,7 +431,8 @@ def _build_scored_assessment(
     data.setdefault("deal_id", deal_id)
     for key, default in {"risk_flags": [], "sectors": [], "geographies": [], "rationale": ""}.items():
         data.setdefault(key, default)
-    data.update(evidence_sources=list(evidence_sources), extraction_warnings=list(extraction_warnings))
+    data.update(evidence_sources=list(evidence_sources), extraction_warnings=list(extraction_warnings),
+                assessment_model=assessment_model)
     return apply_scoring_rules(AssessmentResult(**data), profile)
 
 

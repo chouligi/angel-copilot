@@ -166,7 +166,8 @@ def _memo_blocks(a: AssessmentResult) -> list[tuple[str, object]]:
         score_context = "All rubric weight assessed."
     score_context += " Descriptive score; not a return prediction."
     blocks += [("heading", "Decision Brief"),
-               ("score", {"value": score_label, "coverage": f"{a.score_coverage:.0%}", "context": score_context})]
+               ("score", {"value": score_label, "coverage": f"{a.score_coverage:.0%}", "context": score_context}),
+               ("note", f"Assessment model: {_model_label(a)}")]
     if a.schema_version == 4 and (gate := a.decision.get("diligence_result")):
         blocks += [("banner", gate["action"]), ("paragraph", gate["reason"])]
         if gate["action"] == "PURSUE":
@@ -477,10 +478,20 @@ def _counts(assessments: list[AssessmentResult], separator: str) -> str:
     return counts + (f"{separator}{archived} archived assessments retain historical labels" if archived else "")
 
 
+def _model_label(a: AssessmentResult) -> str:
+    return a.assessment_model.strip() if isinstance(a.assessment_model, str) and a.assessment_model.strip() else "Not recorded"
+
+
+def _model_summary(assessments: list[AssessmentResult]) -> str:
+    labels = sorted({_model_label(a) for a in assessments}, key=str.casefold)
+    prefix = "Assessment models: " if len(labels) > 1 else "Assessment model: "
+    return prefix + (", ".join(labels) if labels else "Not recorded")
+
+
 def _render_markdown(assessments: list[AssessmentResult], run_id: str, logo_markdown_path: str | None) -> str:
     counts = _counts(assessments, ', ')
     headers, widths, note = _overview_layout(assessments)
-    lines = ['# AngelCopilot Investment Decisions', f'Run: {run_id} · {len(assessments)} deals · {counts}', '## Executive Overview', note]
+    lines = ['# AngelCopilot Investment Decisions', f'Run: {run_id} · {len(assessments)} deals · {counts}', _md_text(_model_summary(assessments)), '## Executive Overview', note]
     if assessments:
         lines.append(_block_md(("table", (headers, _overview(assessments), widths)), assessments[0]))
     else: lines.append('No assessments completed in this run.')
@@ -518,7 +529,7 @@ def _render_html(assessments: list[AssessmentResult], run_id: str) -> str:
         logo = "<img class='logo' alt='AngelCopilot' src='data:image/png;base64," + base64.b64encode(logo_path.read_bytes()).decode() + "'>"
     headers, widths, note = _overview_layout(assessments)
     parts = ["<!doctype html><html lang='en'><head><meta charset='utf-8'><title>AngelCopilot Investment Decisions</title><style>" + CSS + "</style></head><body>",
-             f"<section class='page'><div class='header'><div><h1>AngelCopilot Investment Decisions</h1><p class='note'>Run: {escape(run_id)} · {len(assessments)} deals</p></div>{logo}</div><h2>Executive Overview</h2><p class='note'>{escape(note)}</p>"]
+             f"<section class='page'><div class='header'><div><h1>AngelCopilot Investment Decisions</h1><p class='note'>Run: {escape(run_id)} · {len(assessments)} deals</p><p class='note'>{escape(_model_summary(assessments))}</p></div>{logo}</div><h2>Executive Overview</h2><p class='note'>{escape(note)}</p>"]
     counts = _counts(assessments, ' · ')
     parts.append(f"<p>{counts}</p>")
     if assessments:
@@ -547,6 +558,7 @@ def _write_csv(path: Path, assessments: list[AssessmentResult]) -> None:
             fields += ['failed_gate', 'reopen_when']
         else:
             fields[6:6] = ['priority', 'attention_flag', 'attention_reason']
+        fields.append('assessment_model')
         writer = csv.DictWriter(handle, fieldnames=fields, extrasaction='ignore')
         writer.writeheader()
         for a in assessments:
@@ -558,7 +570,7 @@ def _write_csv(path: Path, assessments: list[AssessmentResult]) -> None:
                 'attention_reason': a.attention_reason, 'recommended_investment': a.recommended_investment,
                 'investment_currency': a.investment_currency,
                 'recommendation_reason': a.decision_reason if a.schema_version == 4 else a.pursuit_reason or a.decision_reason,
-                'next_action': a.next_action,
+                'next_action': a.next_action, 'assessment_model': _model_label(a),
             }
             if binary and (gate := a.decision.get("diligence_result")):
                 row.update(recommendation=gate["action"], recommendation_reason=gate["reason"],

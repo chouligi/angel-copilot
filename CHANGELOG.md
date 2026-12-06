@@ -4,6 +4,10 @@ All notable changes to this project are documented in this file.
 
 ## v0.3.0 - 2026-12-06
 
+### Added
+
+- Batch reports and individual memos now identify the assessment model from runner or runtime metadata when available.
+
 ### Changed
 
 - New dealflow reports show PURSUE or NOT PURSUE, without model-assigned urgency tiers.

@@ -12,6 +12,8 @@ Northstar Robotics develops industrial inspection robots for food manufacturers.
 
 **Weighted score: 3.5 / 5**
 
+Assessment model: Not recorded (fictional example).
+
 Score coverage: 100% · Provisional Unit Economics judgment reflects the capital-heavy deployment model; Low evidence strength reflects missing cost and margin validation. Descriptive score; not a return prediction.
 
 **PURSUE**

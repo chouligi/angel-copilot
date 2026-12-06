@@ -93,3 +93,23 @@ def test_model_response_requires_structured_diligence_inputs():
     schema = assessment_response_schema()["properties"]["decision"]
     assert "diligence" in schema["required"]
     assert "proceed_if" in schema["properties"]["diligence"]["required"]
+
+
+def test_assessment_model_comes_from_runner_and_is_shown_per_memo(tmp_path):
+    from dataclasses import replace
+    from angelcopilot.pipeline import _build_scored_assessment
+
+    payload = deal().to_json_dict()
+    payload["assessment_model"] = "untrusted model claim"
+    current = _build_scored_assessment("example", payload, PROFILE, [], [], assessment_model="gpt-6-luna")
+    legacy = replace(current, deal_id="older", company_name="Historical example", assessment_model="")
+    result = write_batch_outputs([current, legacy], tmp_path, "provenance")
+    assert current.assessment_model == "gpt-6-luna"
+    for artifact in (result.markdown_path, result.html_path):
+        text = artifact.read_text()
+        assert "Assessment models: gpt-6-luna, Not recorded" in text
+        assert "Assessment model: gpt-6-luna" in text
+        assert "Assessment model: Not recorded" in text
+        assert "untrusted model claim" not in text
+    with result.csv_path.open(newline="") as f:
+        assert {r["assessment_model"] for r in csv.DictReader(f)} == {"gpt-6-luna", "Not recorded"}

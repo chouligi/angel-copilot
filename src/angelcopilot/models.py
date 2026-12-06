@@ -70,6 +70,7 @@ class AssessmentResult:
     return_scenarios: list[dict[str, object]] = field(default_factory=list)
     assessment_limitations: str = ""
     assessment_process: dict[str, object] = field(default_factory=dict)
+    assessment_model: str = ""  # Runner-provided provenance, not model-generated text.
     evidence_sources: list[str] = field(default_factory=list)
     extraction_warnings: list[str] = field(default_factory=list)
     hypothetical_investment: float = 0.0
