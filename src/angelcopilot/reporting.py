@@ -27,6 +27,11 @@ DISCLAIMER = "This is for educational purposes and not financial, legal, or tax 
 
 
 def _prepared(a: AssessmentResult) -> AssessmentResult:
+    saved_gate = a.decision.get("diligence_result")
+    if a.schema_version == 4 and saved_gate and "score_floor" not in saved_gate:
+        # A v0.3 report already has a decision under the historical policy.
+        # Re-export it as recorded instead of applying today's cutoff.
+        return a
     if a.schema_version in {2, 3, 4}:
         normalized = validate_assessment_payload(a.to_json_dict())
         allowed = {field.name for field in fields(AssessmentResult)}
@@ -96,6 +101,12 @@ def _score(value: float | None) -> str:
     return f"{value:.1f}" if value is not None else "Not scored"
 
 
+def _weighted_score_label(a: AssessmentResult) -> str:
+    if a.weighted_score is not None and a.decision.get("diligence_result", {}).get("score_floor"):
+        return f"{a.weighted_score:.3f}".rstrip("0").rstrip(".")
+    return _score(a.weighted_score)
+
+
 def _detail(item: object) -> object:
     if isinstance(item, str) and item.strip().startswith("{"):
         for parser in (json.loads, ast.literal_eval):
@@ -155,7 +166,7 @@ def _memo_blocks(a: AssessmentResult) -> list[tuple[str, object]]:
         company_summary = company_summary.strip() or "A description of what the company does was not recorded in this historical artifact."
     blocks += [("heading", "Company Overview"), ("paragraph", company_summary)]
     decision_line = f"{a.verdict} · {_money(a.recommended_investment, a.investment_currency)} now" if a.verdict == "INVEST" else f"{a.verdict} · No cheque recommended"
-    score_label = f"{_score(a.weighted_score)} / 5" if a.weighted_score is not None else "Not calculated"
+    score_label = f"{_weighted_score_label(a)} / 5" if a.weighted_score is not None else "Not calculated"
     missing_scores = [category for category in CATEGORY_ORDER if a.category_scores.get(category) is None]
     if a.weighted_score is None:
         score_context = "No factors could be scored."
@@ -172,11 +183,17 @@ def _memo_blocks(a: AssessmentResult) -> list[tuple[str, object]]:
         blocks += [("banner", gate["action"]), ("paragraph", gate["reason"])]
         if gate["action"] == "PURSUE":
             facts = a.decision["diligence"]
-            blocks += [("paragraph", f"Evidence route: {facts['evidence_owner'].replace('_', ' ')}. {facts['availability_reason']}"),
-                       ("paragraph", f"Continue if: {facts['proceed_if']}"),
-                       ("paragraph", f"Stop if: {facts['stop_if']}")]
+            route = facts["availability_reason"].strip()
+            owner = facts["evidence_owner"].replace("_", " ")
+            if route or owner != "unknown":
+                blocks.append(("paragraph", "Evidence route: " + ". ".join(filter(None, (owner if owner != "unknown" else "", route)))))
+            for label, key in (("Continue if", "proceed_if"), ("Stop if", "stop_if")):
+                if facts[key].strip():
+                    blocks.append(("paragraph", f"{label}: {facts[key]}"))
         elif gate["failed_gate"] != "already_ready":
             blocks.append(("paragraph", "Reopen when: " + gate["reopen_when"]))
+        if gate.get("access_note"):
+            blocks.append(("note", "Access and timing: " + gate["access_note"]))
         blocks.append(("paragraph", f"Separate commitment decision: {_money(a.recommended_investment, a.investment_currency)} now." if a.verdict == "INVEST" else "No cheque recommended."))
     elif a.schema_version == 4:
         amount_text = f" · {_money(a.recommended_investment, a.investment_currency)} now" if a.verdict == "INVEST" else ""
@@ -225,9 +242,10 @@ def _memo_blocks(a: AssessmentResult) -> list[tuple[str, object]]:
     blocks.append(("note", "Evidence strength: High = key claims independently corroborated by authoritative evidence; Medium = some corroboration, with material gaps; Low = evidence is mostly reported, incomplete or conflicting; Unknown = evidence quality could not be assessed. Unknown is not a negative score."))
     coverage_note = ("All rubric weight is assessed." if a.score_coverage >= .999999 else
                      "Genuinely unassessable factors are excluded from the average, not treated as zero.")
-    score_role = ("The 3.5 / 5 score is a minimum eligibility gate for PURSUE; it never authorizes a cheque." if a.schema_version in {3, 4} else
+    floor = a.decision.get("diligence_result", {}).get("score_floor", "3.5")
+    score_role = (f"The {floor} / 5 score is a minimum gate for PURSUE; it never authorizes a cheque." if a.schema_version in {3, 4} else
                   "Scores are descriptive and do not determine archived recommendations.")
-    blocks.append(("note", f"Weighted score across scored factors: {_score(a.weighted_score)} / 5 · Score coverage: {a.score_coverage:.0%}. {coverage_note} {score_role}"))
+    blocks.append(("note", f"Weighted score across scored factors: {_weighted_score_label(a)} / 5 · Score coverage: {a.score_coverage:.0%}. {coverage_note} {score_role}"))
     if a.schema_version in {2, 3, 4}:
         for cat in CATEGORY_ORDER:
             blocks.append(("category", (cat, a.category_rationales.get(cat, "No assessable evidence."))))
@@ -445,13 +463,13 @@ def _overview(assessments: list[AssessmentResult]) -> list[list[str]]:
             gate = a.decision.get("diligence_result")
             action = gate["action"] if gate else f"Archived: {a.verdict or a.pursuit_recommendation or 'Not assessed'}"
             reason = gate["reason"] if gate else a.decision_reason or a.pursuit_reason
-            rows.append([a.company_name, f"{_score(a.weighted_score)} / 5" if a.weighted_score is not None else "Not calculated",
+            rows.append([a.company_name, f"{_weighted_score_label(a)} / 5" if a.weighted_score is not None else "Not calculated",
                          f"{a.score_coverage:.0%}", action, reason, a.next_action])
             continue
         action = a.verdict if a.schema_version == 4 else a.pursuit_recommendation or a.verdict or "Not assessed"
         priority = _recommendation_priority(a).title()
         decisive = a.decision_reason if a.schema_version == 4 else a.pursuit_reason or a.decision_reason
-        rows.append([a.company_name, f"{_score(a.weighted_score)} / 5" if a.weighted_score is not None else "Not calculated",
+        rows.append([a.company_name, f"{_weighted_score_label(a)} / 5" if a.weighted_score is not None else "Not calculated",
                      f"{a.score_coverage:.0%}", f"{action}" + (f" / {priority}" if priority else ""),
                      "Yes" if a.attention_flag else "No", decisive, a.next_action])
     return rows

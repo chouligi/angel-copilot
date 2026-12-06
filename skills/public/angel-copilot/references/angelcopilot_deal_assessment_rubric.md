@@ -22,13 +22,9 @@ Apply supported `evaluation_weight_overrides`, merge with defaults and normalize
 
 ## Binary diligence decision
 
-**PURSUE** means spend diligence time now, not commit money. Use it only when each gate passes:
+**PURSUE** means the deal merits diligence, not that it is ready to subscribe. Use it when the computed weighted score is at least **3.75 / 5** before display rounding and there is no sourced, verified substantive dealbreaker. A dealbreaker must be a documented fatal fact, such as a known hard mandate exclusion, confirmed ineligibility, or demonstrably unacceptable economics. A listed cheque minimum, unknown eligibility or allocation, or uncertainty about timing, owner or evidence access does not fail this rule; capture those in access and timing notes.
 
-1. **Quality:** weighted score at least **3.5 / 5**. No score or a lower score fails this gate; a higher score is not sufficient.
-2. **Fit:** a normal cheque would realistically be plausible if diligence goes well. Known incompatible terms, investor constraints, insufficient budget, unattractive net economics or fatal issues rule out the deal at current terms. Do not infer investor fit from the score.
-3. **Actionability:** identify one material decision-changing question and link it to an unresolved issue. Name the evidence, its owner, why it is reasonably obtainable within the deal window, and distinct observable answers that would make you continue or stop. Existing collection records one can request are actionable; a first paying customer or prototype that does not yet exist is a future milestone, not actionable evidence. If timing is unknown, do not assume the evidence can arrive before closing.
-
-Otherwise report **NOT PURSUE** with the failed gate and what specifically would reopen the deal. Do not show High / Medium / Low pursuit priority or a follow-up flag. Keep the separate High / Medium / Low / Unknown **evidence strength** scale. Missing disclosure alone does not lower a score or prohibit diligence, and routine requests that cannot change the call do not qualify.
+For **NOT PURSUE**, state the failed condition and what would reopen the deal. Describe the most material open question, evidence, owner and timing when supported. Distinguish evidence available now from future business milestones. Do not show High / Medium / Low pursuit priority; retain the separate evidence-strength scale.
 
 Only report a separate commitment decision when the investor could write a justified normal cheque, with stage-appropriate diligence, understood and attractive net economics, compatible investor constraints, and any configured return hurdle satisfied. If already ready, no additional diligence is required. An investment-critical blocker prevents commitment; accepted venture risks may remain. Do not add a conditional investment view.
 

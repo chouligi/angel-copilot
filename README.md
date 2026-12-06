@@ -37,7 +37,7 @@ Best for evaluating one startup at a time.
 Best for screening multiple startups and deciding where to spend time.
 
 - Compares deals in a consistent format
-- Gives one diligence decision: PURSUE / NOT PURSUE
+- Gives one diligence decision: PURSUE at a weighted score of 3.75/5 or higher unless there is a documented dealbreaker; minimum cheque and uncertain access/timing are separate notes
 - Applies consistent score, investor-fit and actionability gates; names what would reopen a NOT PURSUE
 - Recommends INVEST only when diligence, economics, investor fit and cheque constraints support a normal cheque
 - Separates Evidence strength from factor scores and supports economics sensitivities without a personal ticket range

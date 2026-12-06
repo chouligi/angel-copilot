@@ -8,7 +8,8 @@ from angelcopilot.models import AssessmentResult, InvestorProfile
 
 CATEGORY_WEIGHTS = {"Team": .25, "Market": .20, "Product": .15, "Traction": .15,
                     "Unit Economics": .10, "Defensibility": .10, "Terms": .05}
-PURSUIT_SCORE_FLOOR = 3.5
+LEGACY_PURSUIT_SCORE_FLOOR = 3.5
+PURSUIT_SCORE_FLOOR = 3.75
 
 
 def effective_weights(overrides: dict[str, float]) -> dict[str, float]:
@@ -168,13 +169,13 @@ def apply_scoring_rules(assessment: AssessmentResult, profile: InvestorProfile) 
         decision["verdict"] = verdict
         decision["reason"] = reason
         decision["next_action"] = next_action
-    if revised and pursuit == "PURSUE" and (score is None or score < PURSUIT_SCORE_FLOOR):
+    if revised and pursuit == "PURSUE" and (score is None or score < LEGACY_PURSUIT_SCORE_FLOOR):
         score_text = "no assessable weighted score" if score is None else f"{score:.1f} / 5"
         original_reason = pursuit_reason.split(". ", 1)[0].strip()
         pursuit = "CONSIDER"
         priority = "medium" if priority in {"high", "medium"} else "low"
         pursuit_reason = (
-            f"Score {score_text} is below the {PURSUIT_SCORE_FLOOR:.1f} PURSUE minimum. "
+            f"Score {score_text} is below the {LEGACY_PURSUIT_SCORE_FLOOR:.1f} PURSUE minimum. "
             f"Consider targeted follow-up only: {original_reason}"
         )
         summary = decision.get("assessment_summary")
@@ -183,21 +184,21 @@ def apply_scoring_rules(assessment: AssessmentResult, profile: InvestorProfile) 
             logic = str(summary.get("decision_logic", ""))
             logic = logic.replace("PURSUE", "CONSIDER").replace("Pursue", "Consider").replace("pursue", "consider")
             summary["decision_logic"] = (
-                f"The {PURSUIT_SCORE_FLOOR:.1f} / 5 minimum for PURSUE is not met ({score_text}); classify as CONSIDER. "
+                f"The {LEGACY_PURSUIT_SCORE_FLOOR:.1f} / 5 minimum for PURSUE is not met ({score_text}); classify as CONSIDER. "
                 f"{logic}"
             ).strip()
             decision["assessment_summary"] = summary
     if revised:
         screening.update(recommendation=pursuit, priority=priority, reason=pursuit_reason, next_action=next_action)
-    if unified and verdict == "PURSUE" and (score is None or score < PURSUIT_SCORE_FLOOR):
+    if unified and "diligence" not in decision and verdict == "PURSUE" and (score is None or score < LEGACY_PURSUIT_SCORE_FLOOR):
         verdict = pursuit = "WAIT"
         priority = "low"
         trigger = next((str(row.get("reconsideration_condition", "")).strip() for row in sorted(issues, key=lambda row: row.get("priority", 99))
                         if str(row.get("reconsideration_condition", "")).strip()), "New evidence that materially changes the factor assessment")
         reason = pursuit_reason = (
-            f"Score {score:.1f} / 5 is below the {PURSUIT_SCORE_FLOOR:.1f} PURSUE minimum; wait for a material change before prioritizing diligence."
+            f"Score {score:.1f} / 5 is below the {LEGACY_PURSUIT_SCORE_FLOOR:.1f} PURSUE minimum; wait for a material change before prioritizing diligence."
             if score is not None else
-            f"No weighted score can be calculated, so the {PURSUIT_SCORE_FLOOR:.1f} PURSUE minimum is not met; wait for a material change before prioritizing diligence."
+            f"No weighted score can be calculated, so the {LEGACY_PURSUIT_SCORE_FLOOR:.1f} PURSUE minimum is not met; wait for a material change before prioritizing diligence."
         )
         decision["verdict"] = verdict
         decision["reason"] = reason
@@ -207,7 +208,7 @@ def apply_scoring_rules(assessment: AssessmentResult, profile: InvestorProfile) 
             summary = dict(summary)
             previous = str(summary.get("decision_logic", ""))
             summary["decision_logic"] = (
-                f"The {PURSUIT_SCORE_FLOOR:.1f} / 5 minimum for PURSUE is not met; recommend WAIT until this trigger: {trigger}. "
+                f"The {LEGACY_PURSUIT_SCORE_FLOOR:.1f} / 5 minimum for PURSUE is not met; recommend WAIT until this trigger: {trigger}. "
                 f"{previous.replace('PURSUE', 'WAIT').replace('Pursue', 'Wait').replace('pursue', 'wait')}"
             ).strip()
             decision["assessment_summary"] = summary
@@ -246,8 +247,7 @@ def apply_scoring_rules(assessment: AssessmentResult, profile: InvestorProfile) 
             verdict = "PURSUE" if attention else ("PASS" if gate_result["failed_gate"] == "dealbreaker" else "WAIT")
             pursuit = verdict
             if attention:
-                brief = decision["diligence"]
-                next_action = f"Ask the {brief['evidence_owner'].replace('_', ' ')}: {brief['question']}"
+                next_action = diligence_next_action(decision["diligence"])
             else:
                 next_action = "Reopen when: " + gate_result["reopen_when"]
             reason = gate_result["reason"]
@@ -282,37 +282,52 @@ def apply_scoring_rules(assessment: AssessmentResult, profile: InvestorProfile) 
 def evaluate_diligence_gate(
     decision: dict, issues: list[dict], score: float | None, profile: InvestorProfile, *, commitment_ready: bool = False,
 ) -> dict[str, str]:
-    """Derive the diligence action from explicit evidence, without model priority."""
+    """Screen for diligence independently of subscription readiness or evidence timing."""
     facts = decision["diligence"]
-    reopen = facts["reopen_when"].strip()
-    def no(gate: str, reason: str) -> dict[str, str]:
-        return {"action": "NOT PURSUE", "failed_gate": gate, "reason": reason, "reopen_when": reopen}
-
-    fatal = next((str(i.get("title", "Fatal issue")) for i in issues if i.get("status") == "fatal"), None)
-    if fatal:
-        return no("dealbreaker", f"Deal-breaking issue: {fatal}.")
-    if decision.get("fit") == "incompatible" or decision.get("economics") == "unattractive":
-        return no("dealbreaker", "The stated investor constraints or current net economics rule out a cheque.")
+    floor = f"{PURSUIT_SCORE_FLOOR:.2f}"
     ticket_minimum = number(decision.get("minimum_ticket", 0), "minimum_ticket")
-    caps = [c for c in (profile.ticket_max, profile.remaining_angel_budget) if c is not None]
-    if caps and (min(caps) <= 0 or ticket_minimum > min(caps) or (profile.ticket_min is not None and profile.ticket_min > min(caps))):
-        return no("dealbreaker", "The subscription minimum or available budget rules out a feasible cheque.")
+    notes = []
+    if profile.ticket_max is not None and ticket_minimum > profile.ticket_max:
+        notes.append("The listed minimum is above the normal range; ask whether a lower cheque is accepted.")
+    if profile.remaining_angel_budget is not None and (
+        profile.remaining_angel_budget <= 0 or ticket_minimum > profile.remaining_angel_budget or
+        (profile.ticket_min is not None and profile.ticket_min > profile.remaining_angel_budget)
+    ):
+        notes.append("The available budget does not currently support a normal cheque.")
+    if decision.get("fit") != "compatible":
+        notes.append("Subscription eligibility or investor fit is not confirmed for commitment.")
+    if (facts["availability"] != "during_window" or facts["evidence_owner"] == "unknown" or
+            not facts["availability_reason"].strip()):
+        notes.append("The evidence route or timing is not confirmed.")
+    common = {"score_floor": floor, "access_note": " ".join(notes)}
+
+    def no(gate: str, reason: str) -> dict[str, str]:
+        return {"action": "NOT PURSUE", "failed_gate": gate, "reason": reason,
+                "reopen_when": facts["reopen_when"].strip() or "Reassess when the failed condition changes.", **common}
+
+    fatal = next((str(i.get("title", "Fatal issue")) for i in issues
+                  if i.get("status") == "fatal" and i.get("evidence_state") == "verified" and i.get("source_ids")), None)
+    if fatal:
+        return no("dealbreaker", f"Documented dealbreaker: {fatal}.")
     if commitment_ready:
         return no("already_ready", "The separate commitment checks are already satisfied; no additional diligence is recommended.")
     if score is None:
-        return no("quality", "No weighted score can be calculated; the 3.5 / 5 floor is not met.")
+        return no("quality", f"No weighted score can be calculated; the {floor} / 5 floor is not met.")
     if score < PURSUIT_SCORE_FLOOR:
-        return no("quality", f"The {score:g} / 5 score is below the 3.5 / 5 floor.")
-    if decision.get("fit") != "compatible":
-        return no("fit", "A plausible cheque for this investor has not been established.")
-    issue = next((i for i in issues if i.get("id") == facts["issue_id"] and facts["issue_id"].strip()), None)
-    if not issue or issue.get("status") not in {"blocker", "risk"} or issue.get("resolution_type") not in {"document", "call"} or not str(issue.get("evidence_needed", "")).strip():
-        return no("actionability", "No unresolved decision-changing issue with evidence that can be requested now was identified.")
-    if facts["availability"] != "during_window" or facts["evidence_owner"] == "unknown" or not facts["availability_reason"].strip():
-        return no("actionability", "The evidence owner or a plausible route to an answer within the deal window is not established.")
-    if not all(facts[k].strip() for k in ("question", "proceed_if", "stop_if")) or facts["proceed_if"].strip().casefold() == facts["stop_if"].strip().casefold():
-        return no("actionability", "The question does not have distinct, decision-changing proceed and stop conditions.")
-    return {"action": "PURSUE", "failed_gate": "", "reason": f"Verify now: {issue['title']}.", "reopen_when": ""}
+        return no("quality", f"The {score:g} / 5 score is below the {floor} / 5 floor.")
+    return {"action": "PURSUE", "failed_gate": "",
+            "reason": f"The {score:g} / 5 score meets the {floor} / 5 floor and no sourced, verified dealbreaker was recorded.",
+            "reopen_when": "", **common}
+
+
+def diligence_next_action(facts: dict) -> str:
+    question = facts["question"].strip()
+    if not question:
+        return "Review the main investment uncertainty and identify what evidence could resolve it."
+    owner = facts["evidence_owner"].replace("_", " ")
+    if owner == "unknown":
+        return f"Identify who can answer: {question}"
+    return f"Ask the {owner}: {question}"
 
 
 def _compute_profile_fit(assessment: AssessmentResult, profile: InvestorProfile) -> float:

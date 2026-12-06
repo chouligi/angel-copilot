@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented in this file.
 
+## v0.4.0 - 2026-12-06
+
+- Raise the binary diligence score floor to 3.75/5.
+- Report cheque minimum, unconfirmed eligibility and evidence timing separately from pursuit. Only a documented, sourced dealbreaker can veto an above-floor deal; full commitment checks remain unchanged.
+- Preserve archived decisions and their original threshold when regenerating reports.
+
 ## v0.3.0 - 2026-12-06
 
 ### Added
